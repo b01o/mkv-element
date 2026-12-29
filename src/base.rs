@@ -12,7 +12,8 @@ use std::ops::Deref;
 pub struct VInt64 {
     /// The decoded integer value.
     pub value: u64,
-    /// Whether this VInt64 represents an unknown size.
+    /// Whether this VINT signals an unknown element size. Other contexts
+    /// (e.g. track numbers and lacing) use the numeric value directly.
     pub is_unknown: bool,
 }
 
@@ -61,21 +62,13 @@ impl Deref for VInt64 {
 impl VInt64 {
     /// Create a VInt64 from an already encoded u64 value.
     pub const fn from_encoded(enc: u64) -> Self {
-        if enc == 0xFF {
-            Self {
-                value: 127,
-                is_unknown: true,
-            }
-        } else if enc == 0x407F {
-            Self {
-                value: 127,
-                is_unknown: false,
-            }
-        } else {
-            Self {
-                value: enc & (u64::MAX >> (enc.leading_zeros() + 1)),
-                is_unknown: false,
-            }
+        // The highest set bit is the marker. Only all ones below that
+        // marker signal an unknown size (RFC 8794 §6.2).
+        let data_mask = (1u64 << enc.ilog2()) - 1;
+        let value = enc & data_mask;
+        Self {
+            value,
+            is_unknown: value == data_mask,
         }
     }
 
@@ -134,35 +127,15 @@ impl ReadFrom for VInt64 {
         let mut first_byte_buf = [0u8; 1];
         r.read_exact(&mut first_byte_buf)?;
         let first_byte = first_byte_buf[0];
-        if first_byte == 0xFF {
-            return Ok(VInt64 {
-                value: 127,
-                is_unknown: true,
-            });
-        }
-
         let leading_zeros = first_byte.leading_zeros() as usize;
         if leading_zeros >= 8 {
             return Err(crate::error::Error::InvalidVInt);
         }
 
-        if leading_zeros == 0 {
-            Ok(VInt64 {
-                value: (first_byte & 0b0111_1111) as u64,
-                is_unknown: false,
-            })
-        } else {
-            let mut buf = [0u8; 8];
-            let read_buf = &mut buf[8 - leading_zeros..];
-            r.read_exact(read_buf)?;
-            if leading_zeros != 7 {
-                buf[8 - leading_zeros - 1] = first_byte & (0xFF >> (leading_zeros + 1));
-            }
-            Ok(VInt64 {
-                value: u64::from_be_bytes(buf),
-                is_unknown: false,
-            })
-        }
+        let mut bytes = [0u8; 8];
+        bytes[7 - leading_zeros] = first_byte;
+        r.read_exact(&mut bytes[8 - leading_zeros..])?;
+        Ok(Self::from_encoded(u64::from_be_bytes(bytes)))
     }
 }
 
@@ -175,35 +148,15 @@ impl crate::io::tokio_impl::AsyncReadFrom for VInt64 {
         let mut first_byte_buf = [0u8; 1];
         tokio::io::AsyncReadExt::read_exact(r, &mut first_byte_buf).await?;
         let first_byte = first_byte_buf[0];
-        if first_byte == 0xFF {
-            return Ok(VInt64 {
-                value: 127,
-                is_unknown: true,
-            });
-        }
-
         let leading_zeros = first_byte.leading_zeros() as usize;
         if leading_zeros >= 8 {
             return Err(crate::error::Error::InvalidVInt);
         }
 
-        if leading_zeros == 0 {
-            Ok(VInt64 {
-                value: (first_byte & 0b0111_1111) as u64,
-                is_unknown: false,
-            })
-        } else {
-            let mut buf = [0u8; 8];
-            let read_buf = &mut buf[8 - leading_zeros..];
-            tokio::io::AsyncReadExt::read_exact(r, read_buf).await?;
-            if leading_zeros != 7 {
-                buf[8 - leading_zeros - 1] = first_byte & (0xFF >> (leading_zeros + 1));
-            }
-            Ok(VInt64 {
-                value: u64::from_be_bytes(buf),
-                is_unknown: false,
-            })
-        }
+        let mut bytes = [0u8; 8];
+        bytes[7 - leading_zeros] = first_byte;
+        tokio::io::AsyncReadExt::read_exact(r, &mut bytes[8 - leading_zeros..]).await?;
+        Ok(Self::from_encoded(u64::from_be_bytes(bytes)))
     }
 }
 
@@ -213,34 +166,14 @@ impl Decode for VInt64 {
         if first_byte == 0 {
             return Err(Error::InvalidVInt);
         }
-        if first_byte == 0xFF {
-            return Ok(VInt64 {
-                value: 127,
-                is_unknown: true,
-            });
-        }
         let leading_zeros = first_byte.leading_zeros() as usize;
-
-        if leading_zeros == 0 {
-            Ok(VInt64 {
-                value: (first_byte & 0b0111_1111) as u64,
-                is_unknown: false,
-            })
-        } else {
-            if buf.remaining() < leading_zeros {
-                return Err(Error::try_get_error(leading_zeros, buf.remaining()));
-            }
-            let mut bytes = [0u8; 8];
-            let read_buf = &mut bytes[8 - leading_zeros..];
-            buf.take(leading_zeros).copy_to_slice(read_buf);
-            if leading_zeros != 7 {
-                bytes[8 - leading_zeros - 1] = first_byte & (0xFF >> (leading_zeros + 1));
-            }
-            Ok(VInt64 {
-                value: u64::from_be_bytes(bytes),
-                is_unknown: false,
-            })
+        if buf.remaining() < leading_zeros {
+            return Err(Error::try_get_error(leading_zeros, buf.remaining()));
         }
+        let mut bytes = [0u8; 8];
+        bytes[7 - leading_zeros] = first_byte;
+        buf.copy_to_slice(&mut bytes[8 - leading_zeros..]);
+        Ok(Self::from_encoded(u64::from_be_bytes(bytes)))
     }
 }
 
@@ -359,6 +292,46 @@ mod tests {
             enc8.extend_from_slice(&encoded);
             let v = VInt64::from_encoded(u64::from_be_bytes(enc8.try_into().unwrap()));
             assert_eq!(*v, val);
+        }
+    }
+
+    #[test]
+    fn unknown_sizes_at_every_width() {
+        fn check(mut bytes: &[u8], expected: VInt64) {
+            let mut encoded = [0; 8];
+            encoded[8 - bytes.len()..].copy_from_slice(bytes);
+            assert_eq!(VInt64::from_encoded(u64::from_be_bytes(encoded)), expected);
+            assert_eq!(VInt64::read_from(&mut &bytes[..]).unwrap(), expected);
+            #[cfg(feature = "tokio")]
+            {
+                use crate::io::tokio_impl::AsyncReadFrom;
+                let result = tokio_test::block_on(VInt64::async_read_from(&mut &bytes[..]));
+                assert_eq!(result.unwrap(), expected);
+            }
+            assert_eq!(VInt64::decode(&mut bytes).unwrap(), expected);
+            assert!(bytes.is_empty());
+        }
+
+        for width in 1..=8 {
+            let mut bytes = vec![0xFF; width];
+            bytes[0] >>= width - 1;
+            let value = (1u64 << (7 * width)) - 1;
+            let unknown = VInt64 {
+                value,
+                is_unknown: true,
+            };
+            check(&bytes, unknown);
+
+            *bytes.last_mut().unwrap() = 0xFE;
+            check(&bytes, VInt64::new(value - 1));
+
+            // The same all-ones value is known when encoded one byte wider.
+            if width < 8 {
+                let mut wider = Vec::new();
+                VInt64::new(value).encode(&mut wider).unwrap();
+                assert_eq!(wider.len(), width + 1);
+                check(&wider, VInt64::new(value));
+            }
         }
     }
 
