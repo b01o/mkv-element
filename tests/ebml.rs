@@ -1,6 +1,26 @@
 use mkv_element::prelude::*;
 
 #[test]
+fn omit_required_schema_defaults() {
+    use mkv_element::io::blocking_impl::*;
+    let mut track = TrackEntry {
+        track_number: TrackNumber(1),
+        track_uid: TrackUid(1),
+        track_type: TrackType(1),
+        codec_id: CodecId("V_VP9".into()),
+        ..Default::default()
+    };
+    for enabled in [1, 0] {
+        track.flag_enabled = FlagEnabled(enabled);
+        let mut bytes = Vec::new();
+        track.write_to(&mut bytes).unwrap();
+        assert_eq!(bytes.windows(2).any(|w| w == [0xB9, 0x81]), enabled == 0);
+        assert!(!bytes.windows(2).any(|w| w == [0x55, 0xEE])); // MaxBlockAdditionID
+        assert_eq!(TrackEntry::read_from(&mut bytes.as_slice()).unwrap(), track);
+    }
+}
+
+#[test]
 fn read_ebml() {
     use mkv_element::io::blocking_impl::*;
     let ebml_hex = [

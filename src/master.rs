@@ -88,7 +88,12 @@ macro_rules! nested {
             fn encode_body<B: BufMut>(&self, buf: &mut B) -> crate::Result<()> {
                 self.crc32.encode(buf)?;
 
-                $( self.[<$required:snake>].encode(buf)?; )*
+                // Unwritten mandatory elements inherit their schema default (RFC 8794 §11.1.19).
+                $(
+                    if !$required::HAS_DEFAULT_VALUE || self.[<$required:snake>] != $required::default() {
+                        self.[<$required:snake>].encode(buf)?;
+                    }
+                )*
                 $( self.[<$optional:snake>].encode(buf)?; )*
                 $( self.[<$multiple:snake>].encode(buf)?; )*
 
