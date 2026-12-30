@@ -194,6 +194,51 @@ impl Encode for VInt64 {
     }
 }
 
+/// EBML element header, consisting of an ID and a size.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Header {
+    /// EBML ID of the element.
+    pub id: VInt64,
+    /// Size of the element's data, excluding the header itself.
+    pub size: VInt64,
+}
+
+impl ReadFrom for Header {
+    fn read_from<R: std::io::Read + ?Sized>(reader: &mut R) -> crate::Result<Self> {
+        let id = VInt64::read_from(reader)?;
+        let size = VInt64::read_from(reader)?;
+        Ok(Self { id, size })
+    }
+}
+
+#[cfg(feature = "tokio")]
+#[cfg_attr(docsrs, doc(cfg(feature = "tokio")))]
+impl crate::io::tokio_impl::AsyncReadFrom for Header {
+    async fn async_read_from<R: tokio::io::AsyncRead + Unpin + ?Sized>(
+        r: &mut R,
+    ) -> crate::Result<Self> {
+        let id = VInt64::async_read_from(r).await?;
+        let size = VInt64::async_read_from(r).await?;
+        Ok(Self { id, size })
+    }
+}
+
+impl Decode for Header {
+    fn decode(buf: &mut dyn Buf) -> crate::Result<Self> {
+        let id = VInt64::decode(buf)?;
+        let size = VInt64::decode(buf)?;
+        Ok(Self { id, size })
+    }
+}
+
+impl Encode for Header {
+    fn encode<B: BufMut>(&self, buf: &mut B) -> crate::Result<()> {
+        self.id.encode(buf)?;
+        self.size.encode(buf)?;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -355,50 +400,5 @@ mod tests {
 
         assert_ne!(VInt64::new(127), VInt64::new_unknown());
         assert_eq!(VInt64::new(127).as_encoded(), 0x407F);
-    }
-}
-
-/// EBML element header, consisting of an ID and a size.
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Header {
-    /// EBML ID of the element.
-    pub id: VInt64,
-    /// Size of the element's data, excluding the header itself.
-    pub size: VInt64,
-}
-
-impl ReadFrom for Header {
-    fn read_from<R: std::io::Read + ?Sized>(reader: &mut R) -> crate::Result<Self> {
-        let id = VInt64::read_from(reader)?;
-        let size = VInt64::read_from(reader)?;
-        Ok(Self { id, size })
-    }
-}
-
-#[cfg(feature = "tokio")]
-#[cfg_attr(docsrs, doc(cfg(feature = "tokio")))]
-impl crate::io::tokio_impl::AsyncReadFrom for Header {
-    async fn async_read_from<R: tokio::io::AsyncRead + Unpin + ?Sized>(
-        r: &mut R,
-    ) -> crate::Result<Self> {
-        let id = VInt64::async_read_from(r).await?;
-        let size = VInt64::async_read_from(r).await?;
-        Ok(Self { id, size })
-    }
-}
-
-impl Decode for Header {
-    fn decode(buf: &mut dyn Buf) -> crate::Result<Self> {
-        let id = VInt64::decode(buf)?;
-        let size = VInt64::decode(buf)?;
-        Ok(Self { id, size })
-    }
-}
-
-impl Encode for Header {
-    fn encode<B: BufMut>(&self, buf: &mut B) -> crate::Result<()> {
-        self.id.encode(buf)?;
-        self.size.encode(buf)?;
-        Ok(())
     }
 }

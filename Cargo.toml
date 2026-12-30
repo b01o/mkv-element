@@ -32,7 +32,6 @@ reqwest = { version = "0.13", default-features = false, features = ["native-tls"
 
 [build-dependencies]
 roxmltree = "0.21.0"
-hexf      = "0.2.1"
 askama    = "0.16.1"
 
 [package.metadata.cargo-shear]
