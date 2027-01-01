@@ -35,6 +35,8 @@ impl Element for Void {
 /// ### Note:
 /// * This element can be included in any Master element to provide a CRC-32 checksum of the element's data.
 /// * It has to be the **first** element in the Master element's body if it is present.
+/// * A Master with `crc32: Some(_)` writes a fresh checksum over its serialized
+///   children, leaving the in-memory value unchanged. `None` omits the checksum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Crc32(pub u32);
 impl Deref for Crc32 {
