@@ -7,6 +7,27 @@ use crate::supplement::*;
 
 use crate::*;
 
+// The CRC is the first child, but covers only the bytes that follow it.
+// Stage those bytes only when requested, since BufMut need not support seeking.
+macro_rules! encode_master {
+    ($this:ident, $buf:ident, $children:block) => {
+        fn encode_body<B: BufMut>(&$this, $buf: &mut B) -> crate::Result<()> {
+            if $this.crc32.is_some() {
+                let mut data = Vec::new();
+                {
+                    let $buf = &mut data;
+                    $children
+                }
+                Crc32(crc32fast::hash(&data)).encode($buf)?;
+                $buf.put_slice(&data);
+            } else {
+                $children
+            }
+            Ok(())
+        }
+    };
+}
+
 // A helper for generating nested elements.
 /* example:
 nested! {
@@ -19,7 +40,7 @@ macro_rules! nested {
     (required: [$($required:ident),*$(,)?], optional: [$($optional:ident),*$(,)?], multiple: [$($multiple:ident),*$(,)?],) => {
         paste::paste! {
             fn decode_body(buf: &mut dyn Buf) -> crate::Result<Self> {
-                let crc32 = if buf.remaining() > 6 && buf.chunk()[0] == 0xBF && buf.chunk()[1] == 0x84 {
+                let crc32 = if buf.remaining() >= 6 && buf.chunk().starts_with(&[0xBF, 0x84]) {
                     Some(Crc32::decode(buf)?)
                 } else {
                     None
@@ -85,17 +106,14 @@ macro_rules! nested {
                     void,
                 })
             }
-            fn encode_body<B: BufMut>(&self, buf: &mut B) -> crate::Result<()> {
-                self.crc32.encode(buf)?;
+            encode_master!(self, buf, {
 
                 $( self.[<$required:snake>].encode(buf)?; )*
                 $( self.[<$optional:snake>].encode(buf)?; )*
                 $( self.[<$multiple:snake>].encode(buf)?; )*
 
                 self.void.encode(buf)?;
-
-                Ok(())
-            }
+            });
         }
     };
 }
@@ -308,7 +326,7 @@ pub struct Cluster {
 impl Element for Cluster {
     const ID: VInt64 = VInt64::from_encoded(0x1F43B675);
     fn decode_body(buf: &mut dyn Buf) -> crate::Result<Self> {
-        let crc32 = if buf.remaining() > 6 && buf.chunk()[0] == 0xBF && buf.chunk()[1] == 0x84 {
+        let crc32 = if buf.remaining() >= 6 && buf.chunk().starts_with(&[0xBF, 0x84]) {
             Some(Crc32::decode(buf)?)
         } else {
             None
@@ -410,16 +428,13 @@ impl Element for Cluster {
         })
     }
 
-    fn encode_body<B: BufMut>(&self, buf: &mut B) -> crate::Result<()> {
-        self.crc32.encode(buf)?;
+    encode_master!(self, buf, {
         self.timestamp.encode(buf)?;
         self.position.encode(buf)?;
         self.prev_size.encode(buf)?;
         self.blocks.encode(buf)?;
-
         self.void.encode(buf)?;
-        Ok(())
-    }
+    });
 }
 
 /// Basic container of information containing a single Block and information specific to that Block.
